@@ -36,10 +36,7 @@ export class TransactionService {
       transactionId: transaction.id,
       transactionType,
     };
-    await this.kafkaService.produce({
-      eventName: EventNameEnum.TransactionSaved,
-      data,
-    });
+    await this.publishTransaction(data);
   }
 
   async createTransferTransaction(params: CreateTransactionDto): Promise<void> {
@@ -60,19 +57,16 @@ export class TransactionService {
       recipient,
     };
 
-    await this.kafkaService.produce({
-      eventName: EventNameEnum.TransactionSaved,
-      data: dataWithdrawl,
-    });
+    await this.publishTransaction(dataWithdrawl);
   }
 
   async updateStatus(params: EventBalanceChangedData): Promise<void> {
     const { transactionId, status, recipient, amount } = params;
 
-    let transactionStatus = TransactionStatus.COMPLETED;
-    if (status == BalanceChanedStatus.FAILED) {
-      transactionStatus = TransactionStatus.FAILED;
-    }
+    const transactionStatus =
+      status == BalanceChanedStatus.FAILED
+        ? TransactionStatus.FAILED
+        : TransactionStatus.COMPLETED;
 
     await this.transactionRepository.updateStatus(
       transactionId,
@@ -80,24 +74,29 @@ export class TransactionService {
     );
 
     if (status === BalanceChanedStatus.COMPLETED && recipient && amount) {
-      const transactionDeposit = await this.transactionRepository.createTransaction({
-        userId: recipient,
-        amount: amount,
-        type: TransactionType.TRANSFER,
-      });
-
-      const dataDeposit: EventTransactionSavedData = {
-        userId: recipient,
-        amount,
-        transactionId: transactionDeposit.id,
-        transactionType: TransactionType.DEPOSIT,
-      };
-
-      await this.kafkaService.produce({
-        eventName: EventNameEnum.TransactionSaved,
-        data: dataDeposit,
-      });
+      await this.creditRecipient(recipient, amount);
     }
+  }
+
+  private async creditRecipient(userId: string, amount: string): Promise<void> {
+    const { id } = await this.transactionRepository.createTransaction({
+      userId,
+      amount,
+      type: TransactionType.TRANSFER,
+    });
+    await this.publishTransaction({
+      userId,
+      amount,
+      transactionId: id,
+      transactionType: TransactionType.DEPOSIT,
+    });
+  }
+
+  private async publishTransaction(data: EventTransactionSavedData): Promise<void> {
+    await this.kafkaService.produce({
+      eventName: EventNameEnum.TransactionSaved,
+      data,
+    });
   }
 
   async getTransaction(id: string): Promise<TransactionEntity | null> {
